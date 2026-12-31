@@ -1,0 +1,5 @@
+.DS_Store
+.build/
+
+/astrodar.lst
+/astrodar_main.lst

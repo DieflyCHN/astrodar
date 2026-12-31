@@ -7,13 +7,14 @@ struct MoonPosition {
     double declination;
     double horizontalParallax;
     double angularRadius;
-    double signedElongation;
-    double elongation;
+    double signedLongitudeDifference;
+    double longitudeDifferenceMagnitude;
     double illuminatedFraction;
 };
 struct TopocentricMoonPosition {
     double rightAscension;
     double declination;
+    double distanceKm;
     double azimuth;
     double trueAltitude;
 };

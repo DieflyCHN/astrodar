@@ -1,6 +1,8 @@
 #include "moon_model.hpp"
+#include "astronomical_constants.hpp"
 #include "elp82b_model.hpp"
 #include "earth_orientation.hpp"
+#include "topocentric_coordinates.hpp"
 
 #include <cmath>
 
@@ -8,19 +10,23 @@ namespace {
 constexpr double pi = 3.14159265358979323846;
 double radians(double value) { return value * pi / 180.0; }
 double normalize(double value) { value = std::fmod(value, 360.0); return value < 0.0 ? value + 360.0 : value; }
-double signedDifference(double left, double right) { return normalize(left - right + 180.0) - 180.0; }
+double signedDifference(double left, double right) {
+    const double difference = normalize(left - right);
+    return difference > 180.0 ? difference - 360.0 : difference;
+}
 MoonPosition finalize(double jdTT, double longitude, double latitude, double distance, double sunLongitude) {
     const double t = (jdTT - 2451545.0) / 36525.0;
     const double obliquity = radians(meanObliquityDegrees(t) + nutationInObliquityDegrees(t));
     const double lon = radians(longitude), lat = radians(latitude);
     const double ra = normalize(std::atan2(std::sin(lon) * std::cos(obliquity) - std::tan(lat) * std::sin(obliquity), std::cos(lon)) * 180.0 / pi);
     const double dec = std::asin(std::sin(lat) * std::cos(obliquity) + std::cos(lat) * std::sin(obliquity) * std::sin(lon)) * 180.0 / pi;
-    const double parallax = std::asin(6378.137 / distance) * 180.0 / pi;
-    const double radius = std::asin(1737.4 / distance) * 180.0 / pi;
-    const double signedElongation = signedDifference(longitude, sunLongitude);
-    const double elongation = std::abs(signedElongation);
-    return {longitude, latitude, distance, ra, dec, parallax, radius, signedElongation, elongation,
-            (1.0 - std::cos(radians(elongation))) / 2.0};
+    const double parallax = std::asin(astronomical_constants::EARTH_EQUATORIAL_RADIUS_KM / distance) * 180.0 / pi;
+    const double radius = std::asin(astronomical_constants::MOON_RADIUS_KM / distance) * 180.0 / pi;
+    const double signedLongitudeDifference = signedDifference(longitude, sunLongitude);
+    const double longitudeDifferenceMagnitude = std::abs(signedLongitudeDifference);
+    return {longitude, latitude, distance, ra, dec, parallax, radius,
+            signedLongitudeDifference, longitudeDifferenceMagnitude,
+            (1.0 - std::cos(radians(longitudeDifferenceMagnitude))) / 2.0};
 }
 }  // namespace
 
@@ -52,29 +58,14 @@ MoonPosition calculateMoonPosition(double jdTT, double sunEclipticLongitude) {
 TopocentricMoonPosition calculateTopocentricMoonPosition(const MoonPosition& geocentric, double jdUTC,
                                                          double latitudeDegrees, double longitudeDegrees,
                                                          double elevationMeters) {
-    const double latitude = radians(latitudeDegrees);
-    const double geocentricRa = radians(geocentric.rightAscension);
-    const double geocentricDec = radians(geocentric.declination);
-    const double parallax = radians(geocentric.horizontalParallax);
-    const double flatteningRatio = 0.99664719;
-    const double u = std::atan(flatteningRatio * std::tan(latitude));
-    const double elevationRatio = elevationMeters / 6378137.0;
-    const double rhoSinPhi = flatteningRatio * std::sin(u) + elevationRatio * std::sin(latitude);
-    const double rhoCosPhi = std::cos(u) + elevationRatio * std::cos(latitude);
-    const double centuries = (jdUTC - 2451545.0) / 36525.0;
-    const double gmst = normalize(280.46061837 + 360.98564736629 * (jdUTC - 2451545.0) +
-        0.000387933 * centuries * centuries - centuries * centuries * centuries / 38710000.0);
-    const double localSiderealTime = radians(normalize(gmst + longitudeDegrees));
-    const double hourAngle = localSiderealTime - geocentricRa;
-    const double deltaRa = std::atan2(-rhoCosPhi * std::sin(parallax) * std::sin(hourAngle),
-        std::cos(geocentricDec) - rhoCosPhi * std::sin(parallax) * std::cos(hourAngle));
-    const double topocentricRa = geocentricRa + deltaRa;
-    const double topocentricDec = std::atan2((std::sin(geocentricDec) - rhoSinPhi * std::sin(parallax)) * std::cos(deltaRa),
-        std::cos(geocentricDec) - rhoCosPhi * std::sin(parallax) * std::cos(hourAngle));
-    const double topocentricHourAngle = localSiderealTime - topocentricRa;
-    const double altitude = std::asin(std::sin(latitude) * std::sin(topocentricDec) +
-        std::cos(latitude) * std::cos(topocentricDec) * std::cos(topocentricHourAngle));
-    const double azimuth = normalize(std::atan2(std::sin(topocentricHourAngle),
-        std::cos(topocentricHourAngle) * std::sin(latitude) - std::tan(topocentricDec) * std::cos(latitude)) * 180.0 / pi + 180.0);
-    return {normalize(topocentricRa * 180.0 / pi), topocentricDec * 180.0 / pi, azimuth, altitude * 180.0 / pi};
+    const TopocentricEquatorialPosition topocentric = calculateTopocentricEquatorialPosition(
+        radians(geocentric.rightAscension), radians(geocentric.declination), geocentric.distanceKm,
+        jdUTC, radians(latitudeDegrees), radians(longitudeDegrees), elevationMeters);
+    return {
+        normalize(topocentric.rightAscensionRadians * 180.0 / pi),
+        topocentric.declinationRadians * 180.0 / pi,
+        topocentric.distanceKm,
+        topocentric.azimuthRadians * 180.0 / pi,
+        topocentric.trueAltitudeRadians * 180.0 / pi,
+    };
 }

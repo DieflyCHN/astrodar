@@ -29,11 +29,23 @@
 #include "localization.hpp"
 #include "observer.hpp"
 #include "solar_terms.hpp"
+#include "sun_moon_geometry.hpp"
 #include "time_scales.hpp"
 #include "time_zone_reference.hpp"
 #include "location_config.hpp"
 
 constexpr int REPUBLIC_OFFSET = 841;
+constexpr double PI = 3.14159265358979323846;
+
+double degrees(double radians) {
+    return radians * 180.0 / PI;
+}
+
+std::string formatSignedDegrees(double value) {
+    std::ostringstream out;
+    out << std::showpos << std::fixed << std::setprecision(6) << value << "°";
+    return out.str();
+}
 
 LocationPanel timeZonePanel(const std::string& id, const std::string& timeZone, const double fallbackLatitude, const double fallbackLongitude) {
     const auto reference = findTimeZoneReference(timeZone);
@@ -507,7 +519,7 @@ int main() {
             return std::string(event.chineseName) + "  " + formatGregorianTime(unixToGregorianUTC(stamp)) + " UTC";
         };
         const auto moonPhaseName = [&] {
-            const double angle = moon.signedElongation;
+            const double angle = moon.signedLongitudeDifference;
             const double magnitude = std::abs(angle);
             if (magnitude < 20.0) return std::string("朔月");
             if (magnitude > 160.0) return std::string("望月");
@@ -522,7 +534,7 @@ int main() {
             constexpr double horizontalCharacterScale = 2.2;
             const auto oddWidth = [](int width) { return width % 2 == 0 ? width + 1 : width; };
             const int maximumWidth = oddWidth(static_cast<int>(std::round((2 * rowRadius + 1) * horizontalCharacterScale)));
-            const double phase = moon.signedElongation * 3.14159265358979323846 / 180.0;
+            const double phase = moon.signedLongitudeDifference * PI / 180.0;
             const double sunX = std::sin(phase);
             const double sunZ = -std::cos(phase);
             for (int y = -rowRadius; y <= rowRadius; ++y) {
@@ -583,7 +595,7 @@ int main() {
                 text("赤道地平视差 " + std::to_string(moon.horizontalParallax) + "°"),
                 text("视半径  " + std::to_string(moon.angularRadius) + "°"),
                 text("相位") | bold,
-                text("日月角距 " + std::to_string(moon.elongation) + "°"),
+                text("日月黄经差 " + formatSignedDegrees(moon.signedLongitudeDifference)),
                 text("照明    " + std::to_string(moon.illuminatedFraction * 100.0) + "%")};
             data.push_back(hbox({vbox({vbox(std::move(solarData)) | border,
                                         vbox(std::move(moonData)) | border}) | flex,
@@ -713,7 +725,8 @@ int main() {
             const double longitude = (queryEast ? 1.0 : -1.0) * longitudeValue.value_or(0.0);
             const SolarPosition querySun = queryTT ? calculateSolarPosition(*queryTT) : sun;
             const MoonPosition queryMoon = queryTT ? calculateMoonPosition(*queryTT, querySun.apparentEclipticLongitude) : moon;
-            const TopocentricMoonPosition queryTopocentricMoon = calculateTopocentricMoonPosition(queryMoon, unixToJD(queryUtc), latitude, longitude);
+            const SunMoonDiskGeometry queryGeometry = calculateSunMoonDiskGeometry(
+                querySun, queryMoon, unixToJD(queryUtc), latitude, longitude, 0.0);
             const LocalSolarTime solarTime = calculateLocalSolarTime(queryUtc, longitude, querySun.equationOfTimeMinutes);
             const GregorianTime queryTime{solarTime.year, solarTime.month, solarTime.day, solarTime.hour, solarTime.minute, solarTime.second, solarTime.weekday};
             const Ganzhi queryDay = jdnToDayGanzhi(gregorianToJDN(queryTime));
@@ -759,16 +772,33 @@ int main() {
                 text("真太阳时（本地时间）" + formatGregorianTime(queryTime)),
                 text(std::string("干支: ") + queryYear.gan + queryYear.zhi + "年 " + queryMonth.gan + queryMonth.zhi + "月 " + queryDay.gan + queryDay.zhi + "日 " + queryHour.hourGan + queryHour.hourZhi + "时"),
                 separator(), hbox({
-                    vbox({text("太阳") | bold, text("视黄经  " + std::to_string(querySun.apparentEclipticLongitude) + "°"), text("黄纬    " + std::to_string(querySun.eclipticLatitude) + "°"), text("赤纬    " + std::to_string(querySun.declination) + "°"), text("日地距  " + std::to_string(querySun.distanceAU) + " AU")}) | border | flex,
+                    vbox({
+                        vbox({text("太阳") | bold,
+                            text("视黄经  " + std::to_string(querySun.apparentEclipticLongitude) + "°"),
+                            text("黄纬    " + std::to_string(querySun.eclipticLatitude) + "°"),
+                            text("日地距  " + std::to_string(querySun.distanceAU) + " AU"),
+                            text("地心赤道") | bold,
+                            text("赤经    " + std::to_string(querySun.rightAscension / 15.0) + " h"),
+                            text("赤纬    " + std::to_string(querySun.declination) + "°"),
+                            text("站心赤道") | bold,
+                            text("赤经    " + std::to_string(degrees(queryGeometry.sun.rightAscensionRadians) / 15.0) + " h"),
+                            text("赤纬    " + std::to_string(degrees(queryGeometry.sun.declinationRadians)) + "°")}) | border,
+                        vbox({text("日月几何") | bold,
+                            text("日月黄经差     " + formatSignedDegrees(queryMoon.signedLongitudeDifference)),
+                            text("日月站心角距   " + std::to_string(degrees(queryGeometry.centerSeparationRadians)) + "°"),
+                            text("太阳站心视半径 " + std::to_string(degrees(queryGeometry.sunAngularRadiusRadians)) + "°"),
+                            text("月球站心视半径 " + std::to_string(degrees(queryGeometry.moonAngularRadiusRadians)) + "°"),
+                            text("日食外切余量   " + formatSignedDegrees(degrees(queryGeometry.externalContactMarginRadians))),
+                            text("日食内切余量   " + formatSignedDegrees(degrees(queryGeometry.internalContactMarginRadians)))}) | border}) | flex,
                     vbox({text("太阳活动") | bold, text("天文曙光  " + qevent(queryEvents.astronomicalDawn)), text("航海曙光  " + qevent(queryEvents.nauticalDawn)), text("民用曙光  " + qevent(queryEvents.civilDawn)), text("日出      " + qevent(queryEvents.sunrise)), text("中天      " + qevent(queryEvents.solarNoon)), text("日落      " + qevent(queryEvents.sunset)), text("民用暮光  " + qevent(queryEvents.civilDusk)), text("航海暮光  " + qevent(queryEvents.nauticalDusk)), text("天文暮光  " + qevent(queryEvents.astronomicalDusk)), separator(), text("日照时间  " + qdaylight())}) | border | flex,
                     vbox({text("月球") | bold,
                         text("地月距离 " + std::to_string(queryMoon.distanceKm) + " km"),
                         text("地心黄道") | bold, text("黄经    " + std::to_string(queryMoon.eclipticLongitude) + "°"), text("黄纬    " + std::to_string(queryMoon.eclipticLatitude) + "°"),
                         text("地心赤道") | bold, text("赤经    " + std::to_string(queryMoon.rightAscension / 15.0) + " h"), text("赤纬    " + std::to_string(queryMoon.declination) + "°"), text("赤道地平视差 " + std::to_string(queryMoon.horizontalParallax) + "°"), text("视半径  " + std::to_string(queryMoon.angularRadius) + "°"),
-                        text("地表赤道") | bold, text("赤经    " + std::to_string(queryTopocentricMoon.rightAscension / 15.0) + " h"), text("赤纬    " + std::to_string(queryTopocentricMoon.declination) + "°"),
-                        text("地平坐标") | bold, text("方位角  " + std::to_string(queryTopocentricMoon.azimuth) + "°"), text("真仰角  " + std::to_string(queryTopocentricMoon.trueAltitude) + "°"),
+                        text("站心赤道") | bold, text("赤经    " + std::to_string(degrees(queryGeometry.moon.rightAscensionRadians) / 15.0) + " h"), text("赤纬    " + std::to_string(degrees(queryGeometry.moon.declinationRadians)) + "°"),
+                        text("地平坐标") | bold, text("方位角  " + std::to_string(degrees(queryGeometry.moon.azimuthRadians)) + "°"), text("真仰角  " + std::to_string(degrees(queryGeometry.moon.trueAltitudeRadians)) + "°"),
                         text("月球活动（±约5分钟）") | bold, text("月出    " + qevent(queryMoonEvents.standardRise)), text("中天    " + qevent(queryMoonEvents.upperTransit)), text("月没    " + qevent(queryMoonEvents.standardSet)),
-                        text("相位") | bold, text("日月角距 " + std::to_string(queryMoon.elongation) + "°"), text("照明    " + std::to_string(queryMoon.illuminatedFraction * 100.0) + "%")}) | border | flex}),
+                        text("相位") | bold, text("照明    " + std::to_string(queryMoon.illuminatedFraction * 100.0) + "%")}) | border | flex}),
                 separator(), text(queryTimeEditing
                     ? "[←→] 选择年月日时分秒  [↑↓] 调整（自动校准日期）  [Enter] 完成"
                     : "[↑↓] 选择  [Tab] 切换该行模式  [Enter] 选择  [F/Esc] 关闭") | dim | center}) | border | size(WIDTH, LESS_THAN, 120) | center;
